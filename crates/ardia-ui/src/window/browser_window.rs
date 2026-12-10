@@ -5714,6 +5714,7 @@ impl BrowserWindowView {
             self.popup_natives
                 .attach(&slot, false, handle, self.look.p.card, window, cx)
                 .map(|view| {
+                    view.set_background(self.look.p.card, cx);
                     view.set_round_visible_clip(true);
                     self.popup_natives.round(
                         &slot,

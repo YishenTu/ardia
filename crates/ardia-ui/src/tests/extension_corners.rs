@@ -224,32 +224,55 @@ fn side_panel_body_fill(browser: &Browser, cx: &mut TestAppContext) -> Option<Hs
     .expect("open")
 }
 
-#[gpui::test]
-fn a_dark_side_panel_never_shows_white_behind_its_page_as_it_slides(cx: &mut TestAppContext) {
-    motion_clock::step_by_hand();
-    let browser = Browser::open(cx);
+fn set_appearance(browser: &Browser, cx: &mut TestAppContext, appearance: &str) -> Hsla {
     browser.act(
         cx,
         Action::UpdateSettings {
-            patch: SettingsPatch::new().set("appearance", "dark"),
+            patch: SettingsPatch::new().set("appearance", appearance),
             from_sync: false,
         },
     );
-    settle(&browser, cx);
-    let card = browser.view(cx, |view| view.look.p.card);
-    assert!(
-        !same_colour_whatever_the_fade(card, gpui::white()),
-        "the dark palette's card isn't white"
-    );
+    settle(browser, cx);
+    browser.view(cx, |view| view.look.p.card)
+}
+
+fn open_side_panel(browser: &Browser, raw: usize) {
     browser.host.set_side_panel(
         browser.window.clone(),
         Some(SidePanelView {
             extension_id: "a".into(),
             title: "Alpha".into(),
             icon: None,
-            view: Some(handle_of(0x7000)),
+            view: Some(handle_of(raw)),
         }),
     );
+}
+
+fn side_panel_page_background(browser: &Browser, cx: &mut TestAppContext) -> Hsla {
+    let page = hosted(browser, cx, "extension-side-panel");
+    cx.update_window(browser.handle.into(), |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        window
+            .rendered_scene()
+            .attached_native_views()
+            .find(|painted| painted.id == page)
+            .map(|painted| painted.background)
+    })
+    .expect("open")
+    .expect("the panel's page is painted")
+}
+
+#[gpui::test]
+fn a_dark_side_panel_never_shows_white_behind_its_page_as_it_slides(cx: &mut TestAppContext) {
+    motion_clock::step_by_hand();
+    let browser = Browser::open(cx);
+    let card = set_appearance(&browser, cx, "dark");
+    assert!(
+        !same_colour_whatever_the_fade(card, gpui::white()),
+        "the dark palette's card isn't white"
+    );
+    open_side_panel(&browser, 0x7000);
     browser.redraw(cx);
     motion_clock::advance(Duration::from_millis(75));
     cx.executor().advance_clock(Duration::from_millis(75));
@@ -260,22 +283,30 @@ fn a_dark_side_panel_never_shows_white_behind_its_page_as_it_slides(cx: &mut Tes
         "while the panel slides in, the body behind its page is the card colour, not {sliding:?}"
     );
     settle(&browser, cx);
-    let page = hosted(&browser, cx, "extension-side-panel");
-    let behind_page = cx
-        .update_window(browser.handle.into(), |_, window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-            window
-                .rendered_scene()
-                .attached_native_views()
-                .find(|painted| painted.id == page)
-                .map(|painted| painted.background)
-        })
-        .expect("open")
-        .expect("the panel's page is painted");
+    let behind_page = side_panel_page_background(&browser, cx);
+    assert_eq!(
+        behind_page, card,
+        "the colour shown where the page lags is the card colour"
+    );
+    motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn an_open_side_panel_follows_the_appearance_behind_its_page(cx: &mut TestAppContext) {
+    motion_clock::step_by_hand();
+    let browser = Browser::open(cx);
+    let dark = set_appearance(&browser, cx, "dark");
+    open_side_panel(&browser, 0x8000);
+    settle(&browser, cx);
+    let light = set_appearance(&browser, cx, "light");
     assert!(
-        same_colour_whatever_the_fade(behind_page, card),
-        "the colour shown where the page lags is the card colour, not {behind_page:?}"
+        !same_colour_whatever_the_fade(light, dark),
+        "the light and dark cards differ"
+    );
+    let behind_page = side_panel_page_background(&browser, cx);
+    assert_eq!(
+        behind_page, light,
+        "after switching to light with the panel open, the colour where its page lags is the light card"
     );
     motion_clock::run_freely();
 }
