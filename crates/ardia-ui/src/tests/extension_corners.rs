@@ -1,10 +1,12 @@
 use std::time::Duration;
 
 use ardia_engine::NativeViewHandle;
-use ardia_state::TabId;
+use ardia_state::settings::SettingsPatch;
+use ardia_state::{Action, TabId};
 use ardia_theme::layout::panel;
 use gpui::{
-    AppContext as _, Bounds, Corners, NativeViewId, Pixels, ScaledPixels, TestAppContext, point, px,
+    AppContext as _, Bounds, Corners, Hsla, NativeViewId, Pixels, Rgba, ScaledPixels,
+    TestAppContext, point, px,
 };
 
 use super::support::Browser;
@@ -184,6 +186,96 @@ fn an_extension_side_panel_clips_its_page_to_the_card_bottom_corners(cx: &mut Te
         body,
         corners,
         "side panel",
+    );
+    motion_clock::run_freely();
+}
+
+fn same_colour_whatever_the_fade(painted: Hsla, wanted: Hsla) -> bool {
+    let (painted, wanted) = (Rgba::from(painted), Rgba::from(wanted));
+    [
+        (painted.r, wanted.r),
+        (painted.g, wanted.g),
+        (painted.b, wanted.b),
+    ]
+    .iter()
+    .all(|(a, b)| (a - b).abs() < 0.01)
+}
+
+fn side_panel_body_fill(browser: &Browser, cx: &mut TestAppContext) -> Option<Hsla> {
+    let card = browser.bounds(cx, "extension-side-panel")?;
+    let header = px(crate::popovers::side_panel::HEADER + 0.5);
+    let top = card.top() + header;
+    cx.update_window(browser.handle.into(), |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let scale = window.scale_factor();
+        let near = |a: ScaledPixels, b: Pixels| (a.0 / scale - f32::from(b)).abs() <= 1.0;
+        window
+            .painted_quads()
+            .iter()
+            .filter(|quad| {
+                near(quad.bounds.origin.x, card.left())
+                    && near(quad.bounds.origin.y, top)
+                    && near(quad.bounds.size.width, card.size.width)
+                    && near(quad.bounds.size.height, card.bottom() - top)
+            })
+            .find_map(|quad| quad.background.as_solid())
+    })
+    .expect("open")
+}
+
+#[gpui::test]
+fn a_dark_side_panel_never_shows_white_behind_its_page_as_it_slides(cx: &mut TestAppContext) {
+    motion_clock::step_by_hand();
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: SettingsPatch::new().set("appearance", "dark"),
+            from_sync: false,
+        },
+    );
+    settle(&browser, cx);
+    let card = browser.view(cx, |view| view.look.p.card);
+    assert!(
+        !same_colour_whatever_the_fade(card, gpui::white()),
+        "the dark palette's card isn't white"
+    );
+    browser.host.set_side_panel(
+        browser.window.clone(),
+        Some(SidePanelView {
+            extension_id: "a".into(),
+            title: "Alpha".into(),
+            icon: None,
+            view: Some(handle_of(0x7000)),
+        }),
+    );
+    browser.redraw(cx);
+    motion_clock::advance(Duration::from_millis(75));
+    cx.executor().advance_clock(Duration::from_millis(75));
+    browser.redraw(cx);
+    let sliding = side_panel_body_fill(&browser, cx).expect("the body paints while it slides");
+    assert!(
+        same_colour_whatever_the_fade(sliding, card),
+        "while the panel slides in, the body behind its page is the card colour, not {sliding:?}"
+    );
+    settle(&browser, cx);
+    let page = hosted(&browser, cx, "extension-side-panel");
+    let behind_page = cx
+        .update_window(browser.handle.into(), |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window
+                .rendered_scene()
+                .attached_native_views()
+                .find(|painted| painted.id == page)
+                .map(|painted| painted.background)
+        })
+        .expect("open")
+        .expect("the panel's page is painted");
+    assert!(
+        same_colour_whatever_the_fade(behind_page, card),
+        "the colour shown where the page lags is the card colour, not {behind_page:?}"
     );
     motion_clock::run_freely();
 }

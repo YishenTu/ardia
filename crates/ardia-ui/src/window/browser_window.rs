@@ -5712,7 +5712,7 @@ impl BrowserWindowView {
                 .filter(|_| panel_motion.current && !panel_motion.moving)
                 .and_then(|panel| panel.view);
             self.popup_natives
-                .attach(&slot, false, handle, gpui::white(), window, cx)
+                .attach(&slot, false, handle, self.look.p.card, window, cx)
                 .map(|view| {
                     view.set_round_visible_clip(true);
                     self.popup_natives.round(
