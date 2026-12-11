@@ -201,27 +201,40 @@ fn same_colour_whatever_the_fade(painted: Hsla, wanted: Hsla) -> bool {
     .all(|(a, b)| (a - b).abs() < 0.01)
 }
 
-fn side_panel_body_fill(browser: &Browser, cx: &mut TestAppContext) -> Option<Hsla> {
+struct SidePanelLayers {
+    header: Vec<Hsla>,
+    body: Vec<Hsla>,
+}
+
+fn side_panel_layers(browser: &Browser, cx: &mut TestAppContext) -> Option<SidePanelLayers> {
     let card = browser.bounds(cx, "extension-side-panel")?;
-    let header = px(crate::popovers::side_panel::HEADER + 0.5);
-    let top = card.top() + header;
+    let header = crate::popovers::side_panel::HEADER;
+    let x = f32::from(card.right()) - f32::from(card.size.width) / 4.0;
+    let header_y = f32::from(card.top()) + header / 2.0;
+    let body_top = f32::from(card.top()) + header + 0.5;
+    let body_y = (body_top + f32::from(card.bottom())) / 2.0;
     cx.update_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
         let scale = window.scale_factor();
-        let near = |a: ScaledPixels, b: Pixels| (a.0 / scale - f32::from(b)).abs() <= 1.0;
-        window
-            .painted_quads()
-            .iter()
-            .filter(|quad| {
-                near(quad.bounds.origin.x, card.left())
-                    && near(quad.bounds.origin.y, top)
-                    && near(quad.bounds.size.width, card.size.width)
-                    && near(quad.bounds.size.height, card.bottom() - top)
-            })
-            .find_map(|quad| quad.background.as_solid())
+        let quads = window.painted_quads();
+        let covering = |y: f32| -> Vec<Hsla> {
+            let at = point(ScaledPixels(x * scale), ScaledPixels(y * scale));
+            let mut layers: Vec<_> = quads
+                .iter()
+                .filter(|quad| quad.bounds.contains(&at) && quad.content_mask.bounds.contains(&at))
+                .filter_map(|quad| Some((quad.order, quad.background.as_solid()?)))
+                .filter(|(_, fill)| fill.a > 0.0)
+                .collect();
+            layers.sort_by_key(|(order, _)| *order);
+            layers.into_iter().map(|(_, fill)| fill).collect()
+        };
+        SidePanelLayers {
+            header: covering(header_y),
+            body: covering(body_y),
+        }
     })
-    .expect("open")
+    .ok()
 }
 
 fn set_appearance(browser: &Browser, cx: &mut TestAppContext, appearance: &str) -> Hsla {
@@ -277,10 +290,23 @@ fn a_dark_side_panel_never_shows_white_behind_its_page_as_it_slides(cx: &mut Tes
     motion_clock::advance(Duration::from_millis(75));
     cx.executor().advance_clock(Duration::from_millis(75));
     browser.redraw(cx);
-    let sliding = side_panel_body_fill(&browser, cx).expect("the body paints while it slides");
+    let sliding = side_panel_layers(&browser, cx).expect("the panel paints while it slides");
+    let panel_layer = sliding
+        .header
+        .last()
+        .copied()
+        .expect("the card paints behind its header");
     assert!(
-        same_colour_whatever_the_fade(sliding, card),
-        "while the panel slides in, the body behind its page is the card colour, not {sliding:?}"
+        same_colour_whatever_the_fade(panel_layer, card),
+        "the card behind the header is the card colour, not {panel_layer:?}"
+    );
+    assert!(
+        !same_colour_whatever_the_fade(panel_layer, gpui::white()),
+        "the card is never white in dark mode"
+    );
+    assert_eq!(
+        sliding.body, sliding.header,
+        "the body has the same single card layer as the header, so it is never darker or white"
     );
     settle(&browser, cx);
     let behind_page = side_panel_page_background(&browser, cx);
